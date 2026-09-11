@@ -1,54 +1,119 @@
 import 'dart:io';
+import 'package:archive/archive_io.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/material.dart';
 
 /// Service for importing model directories and archives into the app's
 /// models folder.
 class ModelImporter {
-  /// Open a native picker for folders or archive files.
+  /// Open a picker for folders or archive files.
   /// Returns the selected path, or null if the user cancels.
-  static Future<String?> pick() async {
-    try {
-      // First try a file picker that accepts archives and directories.
-      // zenity can't do both in one dialog, so start with a question.
-      final choice = await Process.run('zenity', [
-        '--list',
-        '--title=Import model',
-        '--text=Choose import type:',
-        '--column=Type',
-        'Folder (already extracted)',
-        'Archive (.tar.bz2, .tar.gz, .zip)',
-        '--width=400',
-        '--height=160',
-      ]);
-      if (choice.exitCode != 0) return null;
+  static Future<String?> pick({BuildContext? context}) async {
+    if (context != null && context.mounted) {
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('Import TTS Model'),
+          children: [
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, 'folder'),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: [
+                    Icon(Icons.folder_open),
+                    SizedBox(width: 12),
+                    Text('Folder (already extracted)'),
+                  ],
+                ),
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, 'archive'),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: [
+                    Icon(Icons.archive_outlined),
+                    SizedBox(width: 12),
+                    Text('Archive (.tar.bz2, .tar.gz, .zip)'),
+                  ],
+                ),
+              ),
+            ),
+            const Divider(),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, 'download'),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: [
+                    Icon(Icons.download, color: Colors.blue),
+                    SizedBox(width: 12),
+                    Text('Download Voices (GitHub / Hugging Face)...'),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
 
-      final selection = (choice.stdout as String).trim();
-
-      if (selection.contains('Folder')) {
-        final result = await Process.run('zenity', [
-          '--file-selection',
-          '--directory',
-          '--title=Select a model folder',
-        ]);
-        if (result.exitCode == 0) {
-          return (result.stdout as String).trim();
-        }
-      } else if (selection.contains('Archive')) {
-        final result = await Process.run('zenity', [
-          '--file-selection',
-          '--title=Select a model archive',
-          '--file-filter=Archives (*.tar.bz2 *.tar.gz *.tar *.zip) | *.tar.bz2 *.tar.gz *.tar *.zip',
-        ]);
-        if (result.exitCode == 0) {
-          return (result.stdout as String).trim();
-        }
+      if (choice == 'folder') {
+        return await pickDirectory();
+      } else if (choice == 'archive') {
+        return await pickArchive();
+      } else if (choice == 'download') {
+        return 'download';
       }
-    } catch (_) {
-      // Fallback: just do a folder picker.
+      return null;
+    }
+
+    // Direct fallback if no context: try folder first, then archive
+    final dir = await pickDirectory();
+    if (dir != null) return dir;
+    return await pickArchive();
+  }
+
+  /// Open a folder picker dialog.
+  static Future<String?> pickDirectory() async {
+    try {
+      final dir = await getDirectoryPath();
+      if (dir != null) return dir;
+    } catch (_) {}
+
+    if (Platform.isLinux) {
       try {
         final result = await Process.run('zenity', [
           '--file-selection',
           '--directory',
           '--title=Select a model folder',
+        ]);
+        if (result.exitCode == 0) {
+          return (result.stdout as String).trim();
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  /// Open an archive file picker dialog.
+  static Future<String?> pickArchive() async {
+    try {
+      const group = XTypeGroup(
+        label: 'Archives',
+        extensions: ['tar.bz2', 'tar.gz', 'tgz', 'tar', 'zip'],
+      );
+      final file = await openFile(acceptedTypeGroups: [group]);
+      if (file != null) return file.path;
+    } catch (_) {}
+
+    if (Platform.isLinux) {
+      try {
+        final result = await Process.run('zenity', [
+          '--file-selection',
+          '--title=Select a model archive',
+          '--file-filter=Archives (*.tar.bz2 *.tar.gz *.tar *.zip) | *.tar.bz2 *.tar.gz *.tar *.zip',
         ]);
         if (result.exitCode == 0) {
           return (result.stdout as String).trim();
@@ -81,6 +146,7 @@ class ModelImporter {
     }
 
     await _copyDirectory(Directory(sourceDir), Directory(dest));
+    await _ensureModelOnnx(dest);
     return name;
   }
 
@@ -91,26 +157,31 @@ class ModelImporter {
     // Extract the archive into models/.
     await Directory(modelsDir).create(recursive: true);
 
-    if (archivePath.endsWith('.tar.bz2')) {
-      await Process.run('tar', ['xjf', archivePath, '-C', modelsDir]);
+    final bytes = await File(archivePath).readAsBytes();
+    final Archive archive;
+    if (archivePath.endsWith('.zip')) {
+      archive = ZipDecoder().decodeBytes(bytes);
+    } else if (archivePath.endsWith('.tar.bz2')) {
+      final decompressed = BZip2Decoder().decodeBytes(bytes);
+      archive = TarDecoder().decodeBytes(decompressed);
     } else if (archivePath.endsWith('.tar.gz') || archivePath.endsWith('.tgz')) {
-      await Process.run('tar', ['xzf', archivePath, '-C', modelsDir]);
+      final decompressed = GZipDecoder().decodeBytes(bytes);
+      archive = TarDecoder().decodeBytes(decompressed);
     } else if (archivePath.endsWith('.tar')) {
-      await Process.run('tar', ['xf', archivePath, '-C', modelsDir]);
-    } else if (archivePath.endsWith('.zip')) {
-      await Process.run('unzip', ['-o', archivePath, '-d', modelsDir]);
+      archive = TarDecoder().decodeBytes(bytes);
     } else {
       throw Exception('Unsupported archive format: $archivePath');
     }
 
+    await extractArchiveToDisk(archive, modelsDir);
+
     // Figure out what directory was created. Look for a subdirectory
-    // containing model.onnx (the most recently created one).
+    // containing an .onnx file.
     final modelsDirObj = Directory(modelsDir);
     String? extractedName;
 
     await for (final entry in modelsDirObj.list()) {
       if (entry is Directory) {
-        // Accept any .onnx file or model.onnx.
         final onnxFiles = Directory(entry.path)
             .listSync()
             .where((e) => e is File && e.path.endsWith('.onnx'))
@@ -126,7 +197,6 @@ class ModelImporter {
     // check if model.onnx is now in modelsDir itself.
     if (extractedName == null) {
       if (File('$modelsDir/model.onnx').existsSync()) {
-        // The archive was flat; wrap it in a named directory.
         final baseName = archivePath
             .split(RegExp(r'[/\\]'))
             .last
@@ -136,14 +206,14 @@ class ModelImporter {
             .replaceAll('.tar', '')
             .replaceAll('.zip', '');
         final wrapperDir = '$modelsDir/$baseName';
-        await Directory(wrapperDir).create();
+        await Directory(wrapperDir).create(recursive: true);
 
         await for (final entry in modelsDirObj.list()) {
-          if (entry is File && entry.path != wrapperDir) {
-            final name = entry.path.split(RegExp(r'[/\\]')).last;
+          if (entry.path == wrapperDir) continue;
+          final name = entry.path.split(RegExp(r'[/\\]')).last;
+          if (entry is File) {
             await entry.rename('$wrapperDir/$name');
-          } else if (entry is Directory && entry.path != wrapperDir) {
-            final name = entry.path.split(RegExp(r'[/\\]')).last;
+          } else if (entry is Directory) {
             await entry.rename('$wrapperDir/$name');
           }
         }
@@ -155,28 +225,41 @@ class ModelImporter {
       throw Exception('No model directory found after extraction.');
     }
 
-    // If the extracted onnx file has a custom name, symlink it to model.onnx.
     final extractedDir = '$modelsDir/$extractedName';
-    if (!File('$extractedDir/model.onnx').existsSync()) {
-      final onnxFiles =
-          Directory(extractedDir)
-              .listSync()
-              .where((e) => e is File && e.path.endsWith('.onnx'))
-              .toList();
-      if (onnxFiles.isNotEmpty) {
-        final onnxName = onnxFiles.first.path.split(RegExp(r'[/\\]')).last;
-        // Use shell ln — Dart's Link.create() can fail silently.
-        final result = await Process.run(
-          'ln', ['-sf', onnxName, 'model.onnx'],
-          workingDirectory: extractedDir,
-        );
-        if (result.exitCode != 0) {
-          throw Exception('Failed to create model.onnx symlink: ${result.stderr}');
+    await _ensureModelOnnx(extractedDir);
+
+    return extractedName;
+  }
+
+  static Future<void> _ensureModelOnnx(String dirPath) async {
+    final modelOnnx = File('$dirPath/model.onnx');
+    if (modelOnnx.existsSync()) return;
+
+    final onnxFiles = Directory(dirPath)
+        .listSync()
+        .where((e) => e is File && e.path.endsWith('.onnx'))
+        .toList();
+
+    if (onnxFiles.isNotEmpty) {
+      final onnxPath = onnxFiles.first.path;
+      final targetPath = '$dirPath/model.onnx';
+
+      bool linked = false;
+      try {
+        final link = Link(targetPath);
+        if (await link.exists()) await link.delete();
+        await link.create(onnxPath);
+        linked = true;
+      } catch (_) {}
+
+      if (!linked) {
+        try {
+          await File(onnxPath).copy(targetPath);
+        } catch (e) {
+          throw Exception('Failed to create model.onnx: $e');
         }
       }
     }
-
-    return extractedName;
   }
 
   static Future<void> _copyDirectory(

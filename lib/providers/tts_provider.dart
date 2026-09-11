@@ -1,10 +1,12 @@
+import 'dart:typed_data';
+
 import '../models/tts_voice.dart';
 
 /// Abstract contract for text-to-speech providers.
 ///
 /// Implementations manage engine lifecycle and convert text to audio samples.
 /// The UI layer consumes this interface without knowledge of the underlying
-/// engine (sherpa-onnx, cloud API, etc.).
+/// engine (sherpa-onnx, system voices, cloud API, etc.).
 abstract class TtsProvider {
   /// Provider display name shown in the engine selector.
   String get name;
@@ -15,9 +17,14 @@ abstract class TtsProvider {
   /// Currently selected voice index, or null if no voice is selected.
   int? get currentVoiceId;
 
+  /// Whether this provider plays audio directly (no samples/WAV needed).
+  /// Direct-playback engines (e.g. system TTS via flutter_tts) handle their
+  /// own audio output and return empty samples from [speak].
+  bool get isDirectPlayback => false;
+
   /// Load the engine and prepare for synthesis.
   /// [modelPath] — directory containing model files (model.onnx, voices.bin,
-  /// tokens.txt, espeak-ng-data/).
+  /// tokens.txt, espeak-ng-data/). Ignored by providers that need no model.
   Future<void> initialize({required String modelPath});
 
   /// Synthesize [text] into audio samples.
@@ -39,4 +46,10 @@ abstract class TtsProvider {
 
   /// Release native resources. Must be called before app termination.
   void dispose();
+
+  /// Write PCM samples to a temporary WAV file.
+  /// Only supported by sample-based engines (sherpa-onnx).
+  Future<String> writeToWav(Float32List samples, int sampleRate) async {
+    throw UnsupportedError('$name does not support WAV output.');
+  }
 }

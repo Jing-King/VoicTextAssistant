@@ -5,6 +5,8 @@ import 'package:hotkey_manager/hotkey_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'providers/tts_state.dart';
+import 'services/app_paths.dart';
+import 'services/audio_player.dart';
 import 'services/prefs_service.dart';
 import 'services/clipboard_service.dart';
 import 'services/hotkey_service.dart';
@@ -13,6 +15,7 @@ import 'ui/main_window.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await AppPaths.initialize();
 
   // --- Window ---
   await windowManager.ensureInitialized();
@@ -32,33 +35,56 @@ Future<void> main() async {
 
   // --- Services ---
   final clipboardService = ClipboardService();
+  final audioPlayer = AppAudioPlayer();
 
   // --- TTS ---
   final ttsState = TtsState();
-  ttsState.scanModels(
-    modelsPath: '/home/jing/Documents/Projects/VoicTextAssistant/models');
-  if (ttsState.models.isNotEmpty) await ttsState.loadSelectedModel();
+  ttsState.scanModels(modelsPath: AppPaths.modelsDir);
+  if (ttsState.models.isNotEmpty && !PrefsService.useSystemVoice) {
+    await ttsState.loadSelectedModel();
+  } else {
+    await ttsState.useSystemVoices();
+  }
+  ttsState.addStopListener(() => audioPlayer.stop());
 
   // --- Tray ---
   final trayService = TrayService();
   try { await trayService.initialize(); } catch (e) { debugPrint('Tray: $e'); }
 
-  // Helper: read clipboard and speak.
+  // Helper: read the current selection (copy it first on Windows/macOS) and speak.
   Future<void> readAndSpeak() async {
     if (!ttsState.isInitialized) return;
-    final text = await clipboardService.readAny();
-    if (text == null || text.isEmpty) return;
+    ttsState.setSpeaking(true);
+    final text = await clipboardService.readSelection();
+    if (text == null || text.isEmpty) {
+      ttsState.setSpeaking(false);
+      return;
+    }
     final p = ttsState.provider;
-    if (p == null) return;
+    if (p == null) {
+      ttsState.setSpeaking(false);
+      return;
+    }
+    if (p.isDirectPlayback) {
+      // System voices: the completion handler resets isSpeaking.
+      try {
+        await p.speak(text);
+      } catch (_) {
+        ttsState.setSpeaking(false);
+      }
+      return;
+    }
     final result = await p.speak(text);
     if (result.samples.isNotEmpty) {
       final wavPath = await p.writeToWav(
           Float32List.fromList(result.samples), result.sampleRate);
-      await Process.start('pw-play', [wavPath]);
+      await audioPlayer.playAndWait(wavPath);
     }
+    ttsState.setSpeaking(false);
   }
 
   trayService.onReadSelection = () async {
+    ttsState.stop();
     await Future.delayed(const Duration(milliseconds: 200));
     await readAndSpeak();
   };
@@ -66,6 +92,7 @@ Future<void> main() async {
   trayService.onStop = () => ttsState.stop();
   trayService.onQuit = () async {
     await hotkeyService.unregister();
+    audioPlayer.dispose();
     ttsState.dispose();
     await trayService.dispose();
     exit(0);
@@ -74,7 +101,12 @@ Future<void> main() async {
   // --- Hotkey registration after first frame ---
   void registerHotkey() {
     hotkeyService.register(() async {
-      await Future.delayed(const Duration(milliseconds: 100));
+      // Toggle: if speaking, just stop; otherwise read the selection and speak.
+      if (ttsState.isSpeaking) {
+        ttsState.stop();
+        return;
+      }
+      await Future.delayed(const Duration(milliseconds: 150));
       await readAndSpeak();
     });
   }

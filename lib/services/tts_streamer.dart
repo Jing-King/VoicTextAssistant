@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import '../providers/sherpa_tts_provider.dart';
+import '../providers/tts_provider.dart';
 import 'audio_player.dart';
 import 'text_chunker.dart';
 
@@ -8,8 +8,8 @@ import 'text_chunker.dart';
 /// playing each chunk as it arrives. Keeps the UI responsive and
 /// gives immediate audio feedback.
 class TtsStreamer {
-  final SherpaTtsProvider _provider;
-  final LinuxAudioPlayer _player;
+  final TtsProvider _provider;
+  final AppAudioPlayer _player;
   final List<String> _queue = [];
   bool _isPlaying = false;
   bool _stopped = false;

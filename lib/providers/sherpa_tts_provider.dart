@@ -14,7 +14,7 @@ import 'tts_provider.dart';
 ///
 /// Manages the ONNX runtime lifecycle, converts text to PCM audio via the
 /// configured model, and encodes the result as a playable WAV file.
-class SherpaTtsProvider implements TtsProvider {
+class SherpaTtsProvider extends TtsProvider {
   sherpa.OfflineTts? _tts;
   double _speed = 1.0;
   int _currentVoiceId = 0;
@@ -141,6 +141,10 @@ class SherpaTtsProvider implements TtsProvider {
       );
     }
 
+    // Reset the stop flag so a previous Stop/Skip doesn't silently blank
+    // all future synthesis.
+    _stopped = false;
+
     final cleaned = TextSanitizer.smart(text);
 
     final genConfig = sherpa.OfflineTtsGenerationConfig(
@@ -183,6 +187,7 @@ class SherpaTtsProvider implements TtsProvider {
 
   /// Write PCM samples to a temporary WAV file.
   /// Returns the file path for playback.
+  @override
   Future<String> writeToWav(Float32List samples, int sampleRate) async {
     if (_tempDir == null) {
       throw StateError('Provider not initialized.');
@@ -207,7 +212,11 @@ class SherpaTtsProvider implements TtsProvider {
   }
 
   /// If model.onnx doesn't exist, find any .onnx file in [modelPath]
-  /// and symlink it to model.onnx.
+  /// and link (or copy) it to model.onnx.
+  ///
+  /// Uses Dart's native symlink support with a copy fallback, so it works
+  /// cross-platform (the old `ln -sf` shell command is Unix-only and fails
+  /// when the app runs as a native Windows process).
   static Future<void> _ensureModelOnnx(String modelPath) async {
     final modelFile = File('$modelPath/model.onnx');
     if (modelFile.existsSync()) return;
@@ -221,8 +230,22 @@ class SherpaTtsProvider implements TtsProvider {
         .toList();
     if (onnxFiles.isEmpty) return;
 
-    final name = onnxFiles.first.path.split('/').last;
-    await Process.run('ln', ['-sf', name, 'model.onnx'],
-        workingDirectory: modelPath);
+    final onnxPath = onnxFiles.first.path;
+
+    // Try a symlink first (works on Windows with Developer Mode, and on
+    // Linux/macOS). Fall back to copying the file.
+    var linked = false;
+    try {
+      final link = Link('$modelPath/model.onnx');
+      if (link.existsSync()) await link.delete();
+      await link.create(onnxPath);
+      linked = true;
+    } catch (_) {}
+
+    if (!linked) {
+      try {
+        await File(onnxPath).copy('$modelPath/model.onnx');
+      } catch (_) {}
+    }
   }
 }

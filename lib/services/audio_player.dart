@@ -1,57 +1,59 @@
 import 'dart:async';
-import 'dart:io';
+import 'package:audioplayers/audioplayers.dart';
 
-/// Minimal audio player for Linux using PipeWire/PulseAudio/ALSA.
-class LinuxAudioPlayer {
-  Process? _process;
+/// Cross-platform audio player using the audioplayers package.
+class AppAudioPlayer {
+  final AudioPlayer _player = AudioPlayer();
+  Completer<void>? _completer;
+  StreamSubscription<void>? _completeSub;
 
-  /// Play a WAV file at [filePath].
+  AppAudioPlayer() {
+    _completeSub = _player.onPlayerComplete.listen((_) {
+      if (_completer != null && !_completer!.isCompleted) {
+        _completer!.complete();
+      }
+    });
+  }
+
+  /// Play an audio file at [filePath].
   Future<void> play(String filePath) async {
     await stop();
-
-
-    // Try pipewire first, fall back to pulseaudio, then alsa.
-    for (final cmd in ['pw-play', 'paplay', 'aplay']) {
-      try {
-        _process = await Process.start(cmd, [filePath]);
-        // Don't await — fire and forget, stop() will kill it.
-        _process!.exitCode.then((_) {
-          _process = null;
-        });
-        return;
-      } catch (_) {
-        // Try next player.
-      }
-    }
-
-    throw Exception('No audio player found (pw-play, paplay, aplay).');
+    await _player.play(DeviceFileSource(filePath));
   }
 
-  /// Play a WAV file and wait for playback to finish.
+  /// Play an audio file and wait for playback to finish.
   Future<void> playAndWait(String filePath) async {
     await stop();
-
-    for (final cmd in ['pw-play', 'paplay', 'aplay']) {
-      try {
-        _process = await Process.start(cmd, [filePath]);
-        await _process!.exitCode;
-        _process = null;
-        return;
-      } catch (_) {}
+    final completer = Completer<void>();
+    _completer = completer;
+    try {
+      await _player.play(DeviceFileSource(filePath));
+      await completer.future;
+    } finally {
+      if (_completer == completer) {
+        _completer = null;
+      }
     }
-
-    throw Exception('No audio player found (pw-play, paplay, aplay).');
   }
 
+  /// Stop current playback.
   Future<void> stop() async {
-    if (_process != null) {
-      _process!.kill();
-      await _process!.exitCode;
-      _process = null;
+    if (_completer != null && !_completer!.isCompleted) {
+      _completer!.complete();
     }
+    _completer = null;
+    try {
+      await _player.stop();
+    } catch (_) {}
   }
 
+  /// Release resources.
   void dispose() {
+    _completeSub?.cancel();
     stop();
+    _player.dispose();
   }
 }
+
+/// Backwards compatibility alias.
+typedef LinuxAudioPlayer = AppAudioPlayer;

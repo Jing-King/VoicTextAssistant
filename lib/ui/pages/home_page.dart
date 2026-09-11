@@ -1,20 +1,23 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:hotkey_manager/hotkey_manager.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../services/clipboard_service.dart';
 import '../../services/audio_player.dart';
 import '../../services/model_importer.dart';
 import '../../services/audio_exporter.dart';
 import '../../services/hotkey_service.dart';
 import '../../services/tts_streamer.dart';
+import '../../services/app_paths.dart';
 import '../../providers/tts_state.dart';
 
 class HomePage extends StatefulWidget {
   final TtsState state;
   final HotkeyService? hotkeyService;
 
-  HomePage({super.key, required this.state, this.hotkeyService});
+  const HomePage({super.key, required this.state, this.hotkeyService});
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -22,7 +25,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final _textController = TextEditingController();
-  final _player = LinuxAudioPlayer();
+  final _player = AppAudioPlayer();
   TtsStreamer? _streamer;
   int _chunkProgress = 0, _chunkTotal = 0;
 
@@ -30,11 +33,13 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     widget.state.addListener(_onStateChanged);
+    widget.state.addStopListener(_stopPlayback);
   }
 
   @override
   void dispose() {
     widget.state.removeListener(_onStateChanged);
+    widget.state.removeStopListener(_stopPlayback);
     _textController.dispose();
     _player.dispose();
     super.dispose();
@@ -42,11 +47,28 @@ class _HomePageState extends State<HomePage> {
 
   void _onStateChanged() => mounted ? setState(() {}) : null;
 
+  void _stopPlayback() {
+    _streamer?.stop();
+    _player.stop();
+    _chunkProgress = _chunkTotal = 0;
+  }
+
   void _onReadAloud() {
     final text = _textController.text.trim();
     if (text.isEmpty) return;
     final p = widget.state.provider;
     if (p == null || !p.isInitialized) return;
+
+    // Direct-playback engines (system voices) speak on their own — no
+    // chunking or WAV writing. The completion handler resets speaking state.
+    if (p.isDirectPlayback) {
+      widget.state.setSpeaking(true);
+      p.speak(text).then((_) {}, onError: (_) {
+        if (mounted) widget.state.setSpeaking(false);
+      });
+      return;
+    }
+
     _streamer = TtsStreamer(p, _player);
     _chunkProgress = _chunkTotal = 0;
     _streamer!.onProgress = () => setState(() {
@@ -62,8 +84,6 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _onStop() {
-    _streamer?.stop();
-    _player.stop();
     widget.state.stop();
     _chunkProgress = _chunkTotal = 0;
   }
@@ -82,19 +102,171 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _onImport() async {
-    final picked = await ModelImporter.pick();
-    if (picked == null) return;
+  Future<void> _onCopy() async {
+    final text = _textController.text;
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Copied to clipboard'), duration: Duration(seconds: 1)));
+    }
+  }
+
+  Future<void> _launchUrl(String url) async {
+    final uri = Uri.parse(url);
     try {
-      final name = await ModelImporter.import(
-          picked, '/home/jing/Documents/Projects/VoicTextAssistant/models');
-      widget.state.scanModels();
-      if (widget.state.models.isNotEmpty) await widget.state.loadSelectedModel();
-      if (mounted) ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Imported: $name')));
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+        return;
+      }
+    } catch (_) {}
+
+    if (Platform.isWindows) {
+      Process.run('cmd', ['/c', 'start', '', url]);
+    } else if (Platform.isLinux) {
+      Process.run('xdg-open', [url]);
+    }
+  }
+
+  Future<void> _onDownloadVoices() async {
+    showDialog(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Download Voice Models'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _launchUrl('https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models');
+            },
+            child: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                children: [
+                  Icon(Icons.open_in_browser, color: Colors.blue),
+                  SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Browse All Voices on GitHub',
+                            style: TextStyle(fontWeight: FontWeight.bold)),
+                        Text('Piper, Kokoro, and other TTS models (.tar.bz2)',
+                            style: TextStyle(fontSize: 12, color: Colors.grey)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _launchUrl('https://huggingface.co/csukuangfj/sherpa-onnx-tts/tree/main');
+            },
+            child: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                children: [
+                  Icon(Icons.hub_outlined, color: Colors.amber),
+                  SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Hugging Face Model Hub',
+                            style: TextStyle(fontWeight: FontWeight.bold)),
+                        Text('Alternative mirror for sherpa-onnx voices',
+                            style: TextStyle(fontSize: 12, color: Colors.grey)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const Divider(),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 24, vertical: 4),
+            child: Text('Popular Voices (Direct Download):',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey)),
+          ),
+          SimpleDialogOption(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _launchUrl('https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-medium.tar.bz2');
+            },
+            child: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  Icon(Icons.download, size: 20),
+                  SizedBox(width: 12),
+                  Text('US English - Lessac (Medium)'),
+                ],
+              ),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _launchUrl('https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_GB-alan-medium.tar.bz2');
+            },
+            child: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  Icon(Icons.download, size: 20),
+                  SizedBox(width: 12),
+                  Text('UK English - Alan (Medium)'),
+                ],
+              ),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _launchUrl('https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2');
+            },
+            child: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  Icon(Icons.download, size: 20),
+                  SizedBox(width: 12),
+                  Text('Kokoro v0.19 (Multi-voice)'),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _onImport() async {
+    final picked = await ModelImporter.pick(context: context);
+    if (picked == null) return;
+    if (picked == 'download') {
+      _onDownloadVoices();
+      return;
+    }
+    try {
+      final name = await ModelImporter.import(picked, AppPaths.modelsDir);
+      widget.state.scanModels(modelsPath: AppPaths.modelsDir);
+      if (widget.state.models.isNotEmpty) {
+        await widget.state.loadSelectedModel();
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Imported: $name')));
+      }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Import failed: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Import failed: $e')));
+      }
     }
   }
 
@@ -103,6 +275,14 @@ class _HomePageState extends State<HomePage> {
     if (text.isEmpty) return;
     final p = widget.state.provider;
     if (p == null || !p.isInitialized) return;
+    if (p.isDirectPlayback) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Export is not available for system voices. '
+                'Install a voice model to export audio.')));
+      }
+      return;
+    }
     final outPath = await AudioExporter.pickSavePath();
     if (outPath == null) return;
     try {
@@ -116,8 +296,10 @@ class _HomePageState extends State<HomePage> {
             .showSnackBar(SnackBar(content: Text('Saved: $saved')));
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Export failed: $e')));
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Export failed: $e')));
+      }
     }
   }
 
@@ -142,7 +324,15 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       backgroundColor: cs.surface,
       appBar: AppBar(
-        title: const Text('VoicText Assistant'), centerTitle: true,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Image.asset('assets/logo.png', width: 26, height: 26),
+            const SizedBox(width: 10),
+            const Text('VoicText Assistant'),
+          ],
+        ),
+        centerTitle: true,
         elevation: 0, scrolledUnderElevation: 1,
       ),
       body: Column(children: [
@@ -154,15 +344,14 @@ class _HomePageState extends State<HomePage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (models.isEmpty) _emptyState(cs) else ...[
-                    _modelRow(models, s, cs),
-                    if (voices.length > 1) ...[
-                      const SizedBox(height: 8), _voiceRow(voices, s, cs)],
-                    const SizedBox(height: 8),
-                    _speedRow(s, cs),
-                    if (widget.hotkeyService != null) ...[
-                      const SizedBox(height: 8), _hotkeyRow(cs)],
-                  ],
+                  _modelRow(models, s, cs),
+                  if (models.isEmpty) _noModelsHint(cs),
+                  if (voices.length > 1) ...[
+                    const SizedBox(height: 8), _voiceRow(voices, s, cs)],
+                  const SizedBox(height: 8),
+                  _speedRow(s, cs),
+                  if (widget.hotkeyService != null) ...[
+                    const SizedBox(height: 8), _hotkeyRow(cs)],
                 ],
               ),
             ),
@@ -223,6 +412,7 @@ class _HomePageState extends State<HomePage> {
               _iconBtn(Icons.stop, 'Stop', true, _onStop, cs),
               _iconBtn(Icons.skip_next, 'Skip', s.isSpeaking, _onSkip, cs),
               _iconBtn(Icons.paste, 'Paste', true, _onPaste, cs),
+              _iconBtn(Icons.copy, 'Copy', true, _onCopy, cs),
               _iconBtn(Icons.clear, 'Clear', true, _onClear, cs),
               _iconBtn(Icons.save_alt, 'Export', s.isInitialized, _onExport, cs),
             ],
@@ -232,20 +422,25 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _emptyState(ColorScheme cs) => Column(children: [
-    Icon(Icons.record_voice_over, size: 36, color: cs.onSurfaceVariant),
+  Widget _noModelsHint(ColorScheme cs) => Column(children: [
     const SizedBox(height: 8),
-    Text('No voice models found',
-        style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13)),
-    const SizedBox(height: 8),
-    Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-      FilledButton.icon(onPressed: _onImport,
-          icon: const Icon(Icons.add, size: 18), label: const Text('Import')),
-      const SizedBox(width: 8),
-      OutlinedButton.icon(onPressed: () => widget.state.scanModels(),
-          icon: const Icon(Icons.refresh, size: 18),
-          label: const Text('Rescan')),
-    ]),
+    Text('No voice models installed — using system voices.',
+        style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12)),
+    const SizedBox(height: 4),
+    InkWell(
+      onTap: _onDownloadVoices,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+        child: Text(
+          'Download voices for more natural speech',
+          style: TextStyle(
+            color: cs.primary,
+            fontSize: 12,
+            decoration: TextDecoration.underline,
+          ),
+        ),
+      ),
+    ),
   ]);
 
   Widget _modelRow(List<dynamic> models, TtsState s, ColorScheme cs) =>
@@ -253,8 +448,9 @@ class _HomePageState extends State<HomePage> {
         Icon(Icons.smart_toy_outlined, size: 18, color: cs.primary),
         const SizedBox(width: 8),
         Expanded(child: DropdownButtonFormField<int>(
-          initialValue:
-              s.selectedModelIndex >= 0 ? s.selectedModelIndex : null,
+          initialValue: s.useSystemVoice
+              ? -1
+              : (s.selectedModelIndex >= 0 ? s.selectedModelIndex : null),
           hint: const Text('Select model'), isExpanded: true,
           style: TextStyle(fontSize: 13, color: cs.onSurface),
           decoration: InputDecoration(
@@ -262,13 +458,26 @@ class _HomePageState extends State<HomePage> {
             contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             isDense: true,
           ),
-          items: models.asMap().entries.map((e) =>
-              DropdownMenuItem<int>(value: e.key,
-                  child: Text(e.value.name, overflow: TextOverflow.ellipsis)))
-              .toList(),
-          onChanged: (i) { if (i != null) s.selectModel(i); },
+          items: [
+            const DropdownMenuItem<int>(value: -1, child: Text('System voices')),
+            ...models.asMap().entries.map((e) =>
+                DropdownMenuItem<int>(value: e.key,
+                    child: Text(e.value.name, overflow: TextOverflow.ellipsis))),
+          ],
+          onChanged: (i) {
+            if (i == null) return;
+            if (i == -1) {
+              s.useSystemVoices();
+            } else {
+              s.selectModel(i);
+            }
+          },
         )),
         const SizedBox(width: 4),
+        IconButton(
+            icon: Icon(Icons.download, size: 20, color: cs.onSurfaceVariant),
+            tooltip: 'Download voices', onPressed: _onDownloadVoices,
+            visualDensity: VisualDensity.compact),
         IconButton(
             icon: Icon(Icons.refresh, size: 20, color: cs.onSurfaceVariant),
             tooltip: 'Rescan', onPressed: () => s.scanModels(),
@@ -329,7 +538,7 @@ class _HomePageState extends State<HomePage> {
       const SizedBox(width: 8),
       Text('Hotkey:', style: TextStyle(fontSize: 13, color: cs.onSurface)),
       const SizedBox(width: 8),
-      Text(current.debugName, style: TextStyle(
+      Text(HotkeyService.format(current), style: TextStyle(
           fontSize: 13, fontWeight: FontWeight.w600, color: cs.primary)),
       const Spacer(),
       TextButton(onPressed: () => _showHotkeyDialog(svc),
@@ -351,15 +560,23 @@ class _HomePageState extends State<HomePage> {
               initalHotKey: recorded,
               onHotKeyRecorded: (hk) => setD(() => recorded = hk),
             ),
+            const SizedBox(height: 12),
+            Text(
+              HotkeyService.format(recorded),
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.bold,
+                color: Theme.of(ctx).colorScheme.primary,
+              ),
+            ),
           ]),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx),
                 child: const Text('Cancel')),
-            FilledButton(onPressed: () {
-              svc.save(recorded);
-              svc.register(() {}, hotKey: recorded);
-              setState(() {});
-              Navigator.pop(ctx);
+            FilledButton(onPressed: () async {
+              await svc.updateHotKey(recorded);
+              if (mounted) setState(() {});
+              if (ctx.mounted) Navigator.pop(ctx);
             }, child: const Text('Save')),
           ],
         ),

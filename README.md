@@ -1,69 +1,75 @@
 # VoicText Assistant
 
-Desktop text-to-speech tool for Pop!_OS / Linux. Reads highlighted or clipboard text aloud using local AI models (Kokoro, Piper VITS) via sherpa-onnx.
+Cross-platform desktop text-to-speech tool. Reads highlighted or clipboard text aloud — either with **local AI models** (Kokoro, Piper VITS, and more, via sherpa-onnx) or the **operating system's built-in voices** (no model download required).
+
+Primary target is Windows desktop, with Linux and Android builds supported.
 
 ## Features
 
-- **Local AI TTS** — no internet required. Kokoro-82M and Piper VITS models run entirely offline
-- **System tray** — click the tray icon, pick "Read Selection" to read highlighted text from any app
-- **Model picker** — switch between US/UK voices on the fly; import new models with one click
-- **Export to MP3** — save synthesized speech as MP3 files
-- **Text sanitizer** — strips markdown, code syntax, and CamelCase before reading
-- **Preferences** — remembers last model, voice, and speed setting
+- **Two engines, one app**
+  - **Local AI TTS** — Kokoro-82M and Piper VITS (plus MeloTTS, Matcha, Kitten, ZipVoice, Pocket) run fully offline via sherpa-onnx.
+  - **System voices** — uses the OS's built-in voices (Windows SAPI, etc.) with zero setup or download. Picked from the same dropdown.
+- **Global hotkey** — press **Alt + S** (configurable) from any app to read the highlighted text aloud. Works as a **toggle**: press while speaking to stop, press again to read the new selection.
+- **Read selection from any app** — Windows has no "primary selection", so the app simulates `Ctrl+C`, waits, and reads the clipboard.
+- **Model & voice picker** — switch engines/voices on the fly; import models with one click (auto-creates the `model.onnx` link).
+- **Download Voices dialog** — built-in links to Piper/Kokoro/MeloTTS models on GitHub and Hugging Face.
+- **Export audio** — save synthesized speech as MP3 (via ffmpeg) or WAV.
+- **Text sanitizer** — strips markdown, code syntax, and CamelCase, and collapses newlines before reading.
+- **Persistent preferences** — remembers engine, model, voice, speed, and hotkey across restarts.
 
 ## Requirements
 
-- Pop!_OS 24.04 or Ubuntu 24.04
-- `keybinder-3.0` (for global hotkey support — X11 only)
-- `libayatana-appindicator3-dev` (for system tray)
-- `ffmpeg` (for MP3 export)
+### Windows (primary)
+
+- Windows 10/11
+- [Flutter SDK](https://flutter.dev) (stable)
+- Visual Studio with the **Desktop development with C++** workload (MSVC, CMake, Windows SDK)
+- [nuget.exe](https://www.nuget.org/downloads) on `PATH` — required by the `flutter_tts` plugin's native build
+- `ffmpeg` on `PATH` (optional, for MP3 export; WAV fallback works without it)
+
+### Linux
+
+- Pop!_OS / Ubuntu 24.04
+- `keybinder-3.0` (global hotkey, X11 only)
+- `libayatana-appindicator3-dev` (system tray)
+- `ffmpeg` (MP3 export)
 
 ```bash
 sudo apt-get install -y keybinder-3.0 libayatana-appindicator3-dev ffmpeg
 ```
 
+### Android
+
+- Android SDK (models are bundled or imported; system voices come from the Android TTS engine)
+
 ## Quick Start
 
-### 1. Build
+### Windows
 
 ```bash
-# One-time: symlink clang → gcc (Flutter requires clang)
-sudo ln -sf /usr/bin/g++ /usr/bin/clang
-sudo ln -sf /usr/bin/g++ /usr/bin/clang++
-
-# Build
-rm -rf build/linux && mkdir -p build/linux/x64/release && \
-cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DFLUTTER_TARGET_PLATFORM=linux-x64 \
-  -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
-  -S linux -B build/linux/x64/release && \
-ninja -C build/linux/x64/release install
+flutter pub get
+flutter build windows
+# Output: build/windows/x64/runner/Release/voictext_assistant.exe
 ```
 
-### 2. Download models
+Run it, then either download models from the built-in **Download Voices** dialog, or just switch the engine to **System voices** to start speaking immediately with no downloads.
 
-Download Piper VITS models from [sherpa-onnx TTS releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models):
+### Linux
 
 ```bash
-cd models
-# US English
-wget https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-medium.tar.bz2
-wget https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-kristin-medium.tar.bz2
-# UK English
-wget https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_GB-alan-medium.tar.bz2
+flutter build linux
+./build/linux/x64/release/bundle/voictext_assistant
 ```
 
-### 3. Extract and set up models (manual)
+### Downloading models (optional)
 
-Each archive contains an `.onnx` file with a custom name. The app scans for
-`model.onnx` in each directory, so you need to create a symlink.
+The app has a **Download Voices** dialog (toolbar ⬇ icon) with direct links to Piper, Kokoro, and other models. Models are `.tar.bz2` archives that you import via the **⊕ Import** button — the importer extracts them and links/copies `model.onnx` automatically.
 
-**Quick fix (all models at once):**
+For manual setup, each model directory must contain `model.onnx`, `tokens.txt`, and `espeak-ng-data/`:
 
 ```bash
-# Extract everything
+# Extract and link model.onnx for every model
 for f in models/*.tar.bz2; do tar xf "$f" -C models/; done
-
-# Create model.onnx → the real .onnx file for every model
 for d in models/*/; do
   [ -f "$d/model.onnx" ] && continue
   onnx=$(ls "$d"*.onnx 2>/dev/null | head -1)
@@ -71,65 +77,46 @@ for d in models/*/; do
 done
 ```
 
-**Step-by-step (one model):**
-
-```bash
-# 1. Extract
-tar xf vits-piper-en_US-lessac-medium.tar.bz2 -C models/
-
-# 2. Find the .onnx filename
-ls models/vits-piper-en_US-lessac-medium/*.onnx
-# → en_US-lessac-medium.onnx
-
-# 3. Create the symlink
-cd models/vits-piper-en_US-lessac-medium
-ln -sf en_US-lessac-medium.onnx model.onnx
-
-# 4. Verify: must have model.onnx, tokens.txt, and espeak-ng-data/
-ls model.onnx tokens.txt espeak-ng-data/
-```
-
-Click 🔄 **Rescan** in the app or restart. The model appears in the dropdown.
-
-> The import button (⊕) may fail to create the `model.onnx` symlink after
-> extracting an archive. Manual setup is always reliable.
-
-### 4. Run
-
-```bash
-cd build/linux/x64/release/bundle && ./voictext_assistant
-```
+Then click 🔄 **Rescan**.
 
 ## Usage
 
 | Action | How |
 |---|---|
-| Read text aloud | Paste text → click **Read Aloud** (or Ctrl+Enter) |
-| Read from any app | Highlight text or Ctrl+C → tray icon → **Read Selection** |
-| Switch voice | **Model** dropdown → pick a voice |
-| Import new voice | Click **⊕** → pick an archive or folder |
-| Adjust speed | **Speed** slider |
-| Save as MP3 | Type/paste text → click **Export** |
-| Stop playback | Click **Stop** |
-| Close window | Click **X** — hides to tray. Quit via tray menu |
+| Read text aloud | Paste text → **Read Aloud** (or `Ctrl+Enter`) |
+| Read from any app | Highlight text → press the hotkey (default **Alt + S**) |
+| Stop / toggle | Press the hotkey again while speaking (or click **Stop**) |
+| Switch engine | **Model** dropdown → **System voices** or a model |
+| Switch voice | **Voice** dropdown |
+| Import new model | Click **⊕** → pick an archive or folder |
+| Download models | Toolbar ⬇ → **Download Voices** |
+| Adjust speed | **Speed** slider (0.5–2.0×) |
+| Save audio | Type/paste text → **Export** (MP3/WAV) |
+| Change hotkey | **Hotkey** row → **Change** |
+| Quit | Tray icon → **Quit** (closing the window hides to tray) |
 
 ## Project Structure
 
 ```
 lib/
-  main.dart                    Entry point, service wiring
+  main.dart                    Entry point, service wiring, hotkey + read-selection
   providers/
     tts_provider.dart          Abstract TTS interface
-    sherpa_tts_provider.dart   Kokoro + VITS implementation
+    sherpa_tts_provider.dart   Kokoro + VITS implementation (sherpa-onnx)
+    system_tts_provider.dart   OS built-in voices (flutter_tts)
     tts_state.dart             ChangeNotifier state management
   services/
-    clipboard_service.dart     Wayland + X11 clipboard reading
+    clipboard_service.dart     Clipboard reading + Ctrl+C simulation (Windows)
     model_scanner.dart         Auto-discovers models in models/
     model_importer.dart        Archive extraction + folder import
-    audio_player.dart          PipeWire/PulseAudio playback
-    audio_exporter.dart        WAV → MP3 export via ffmpeg
-    text_sanitizer.dart        Markdown/code stripping for TTS
+    audio_player.dart          Playback (audioplayers)
+    audio_exporter.dart        WAV → MP3 export (ffmpeg with WAV fallback)
+    text_sanitizer.dart        Markdown/code stripping + newline collapsing
+    text_chunker.dart          Sentence splitting for streaming
+    tts_streamer.dart          Chunked synthesis + playback
+    hotkey_service.dart        Configurable global hotkey
     tray_service.dart          System tray with context menu
+    app_paths.dart             Cross-platform data/model paths
     prefs_service.dart         Persistent preferences
   ui/
     main_window.dart           Window lifecycle
@@ -140,19 +127,23 @@ lib/
 ## Architecture
 
 ```
-┌─────────────┐     ┌──────────────┐     ┌──────────────────┐
-│  HomePage   │────▶│   TtsState   │────▶│ SherpaTtsProvider │
-│  (UI)       │     │ (ChangeNotif) │     │ (sherpa_onnx FFI) │
-└─────────────┘     └──────────────┘     └──────────────────┘
-       │                    │                      │
-       ▼                    ▼                      ▼
-  TextSanitizer      PrefsService          Kokoro / VITS
-  (clean input)      (~/.config/…)         (ONNX models)
+┌─────────────┐     ┌──────────────┐     ┌───────────────────────┐
+│  HomePage   │────▶│   TtsState   │────▶│ SherpaTtsProvider     │
+│  (UI)       │     │ (ChangeNotif) │     │   (sherpa-onnx FFI)   │
+└─────────────┘     │              │     └───────────────────────┘
+       │            │              │     ┌───────────────────────┐
+       │            │              └────▶│ SystemTtsProvider      │
+       │            │                    │   (flutter_tts / SAPI) │
+       ▼            ▼                    └───────────────────────┘
+  TextSanitizer  PrefsService              Kokoro / VITS / OS voices
+  (clean input)  (persistent prefs)
 ```
+
+Both providers implement the same `TtsProvider` interface, so the UI, hotkey, and export paths are engine-agnostic. Direct-playback engines (system voices) play audio themselves and return no samples; sample-based engines (sherpa-onnx) synthesize PCM that the app writes to WAV and plays.
 
 ## Known Limitations
 
-- **Global hotkeys** don't work on Wayland (X11 only via keybinder)
-- **Close-to-tray** uses minimize workaround (GTK embedder issue)
-- **Tray left-click** shows context menu on Linux (AppIndicator limitation)
-- **Synthesis** runs on the UI thread — large text may briefly freeze the UI
+- **Synthesis runs synchronously** — large text with sherpa-onnx may briefly freeze the UI (streaming chunks mitigate this for "Read Aloud").
+- **System voices can't export** — SAPI doesn't expose raw audio, so Export is disabled when the system-voice engine is active. Install a model to export.
+- **Global hotkeys on Wayland** — Linux hotkey support is X11-only via keybinder.
+- **Model import** relies on the archive containing exactly one `.onnx` file (or the correct one listed first) when linking `model.onnx`.

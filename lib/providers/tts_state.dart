@@ -4,6 +4,7 @@ import '../models/tts_voice.dart';
 import '../services/model_scanner.dart';
 import '../services/prefs_service.dart';
 import 'sherpa_tts_provider.dart';
+import 'system_tts_provider.dart';
 import 'tts_provider.dart';
 
 /// Application-level state for TTS operations.
@@ -11,27 +12,30 @@ import 'tts_provider.dart';
 /// Owns the active [TtsProvider], scanned model list, and exposes
 /// observable state for the UI. Persists model/voice/speed preferences.
 class TtsState extends ChangeNotifier {
-  SherpaTtsProvider? _provider;
+  TtsProvider? _provider;
   String _inputText = '';
   String _status = '';
   double _speed = 1.0;
   int _selectedVoiceIndex = 0;
   int _selectedModelIndex = -1;
   bool _isSpeaking = false;
+  bool _useSystemVoice = false;
   List<ModelInfo> _models = [];
   String _modelsPath = 'models';
+  final List<VoidCallback> _stopListeners = [];
 
   TtsState() {
     _speed = PrefsService.speed;
   }
 
-  SherpaTtsProvider? get provider => _provider;
+  TtsProvider? get provider => _provider;
   String get inputText => _inputText;
   String get status => _status;
   double get speed => _speed;
   int get selectedVoiceIndex => _selectedVoiceIndex;
   int get selectedModelIndex => _selectedModelIndex;
   bool get isSpeaking => _isSpeaking;
+  bool get useSystemVoice => _useSystemVoice;
 
   bool get isInitialized => _provider?.isInitialized ?? false;
   List<ModelInfo> get models => _models;
@@ -72,8 +76,11 @@ class TtsState extends ChangeNotifier {
       return;
     }
 
+    _useSystemVoice = false;
+    PrefsService.useSystemVoice = false;
     _provider?.dispose();
-    _provider = SherpaTtsProvider();
+    final sherpa = SherpaTtsProvider();
+    _provider = sherpa;
 
     final model = _models[_selectedModelIndex];
     _status = 'Loading ${model.name}...';
@@ -81,25 +88,58 @@ class TtsState extends ChangeNotifier {
 
     try {
       if (model.type == 'kokoro') {
-        await _provider!.initializeKokoro(modelPath: model.path);
+        await sherpa.initializeKokoro(modelPath: model.path);
       } else {
-        await _provider!.initializeVits(
+        await sherpa.initializeVits(
           modelPath: model.path,
           voiceName: model.voices.first.name,
         );
       }
 
       // Restore saved voice index.
+      _selectedVoiceIndex = 0;
       final savedVoice = PrefsService.selectedVoiceIndex;
-      if (savedVoice != null &&
-          savedVoice < _provider!.getVoices().length) {
+      if (savedVoice != null && savedVoice < sherpa.getVoices().length) {
         _selectedVoiceIndex = savedVoice;
-        _provider!.setVoice(savedVoice);
+        sherpa.setVoice(savedVoice);
       }
 
       // Apply saved speed.
-      _provider!.setSpeed(_speed);
+      sherpa.setSpeed(_speed);
 
+      _status = 'Ready';
+    } catch (e) {
+      _status = 'Error: $e';
+    }
+    notifyListeners();
+  }
+
+  /// Switch to the OS's built-in voices (no model download required).
+  Future<void> useSystemVoices() async {
+    _useSystemVoice = true;
+    PrefsService.useSystemVoice = true;
+    _provider?.dispose();
+
+    final sp = SystemTtsProvider();
+    _provider = sp;
+    _status = 'Loading system voices...';
+    notifyListeners();
+
+    try {
+      await sp.initialize(modelPath: '');
+      sp.onComplete = () {
+        _isSpeaking = false;
+        _status = 'Ready';
+        notifyListeners();
+      };
+      sp.setSpeed(_speed);
+      // Restore the last-selected system voice.
+      _selectedVoiceIndex = 0;
+      final savedVoice = PrefsService.selectedSystemVoiceIndex;
+      if (savedVoice != null && savedVoice < sp.getVoices().length) {
+        _selectedVoiceIndex = savedVoice;
+        sp.setVoice(savedVoice);
+      }
       _status = 'Ready';
     } catch (e) {
       _status = 'Error: $e';
@@ -109,7 +149,7 @@ class TtsState extends ChangeNotifier {
 
   /// Switch to model at [index] and load it.
   Future<void> selectModel(int index) async {
-    if (index == _selectedModelIndex) return;
+    if (index == _selectedModelIndex && !_useSystemVoice) return;
     _selectedModelIndex = index;
     PrefsService.selectedModelIndex = index;
     await loadSelectedModel();
@@ -155,9 +195,20 @@ class TtsState extends ChangeNotifier {
     await speak(text);
   }
 
+  /// Register a callback invoked whenever playback is stopped (hotkey, tray
+  /// Stop, or the UI Stop button). Used to stop audio players and streamers
+  /// that live outside this class.
+  void addStopListener(VoidCallback callback) => _stopListeners.add(callback);
+
+  void removeStopListener(VoidCallback callback) =>
+      _stopListeners.remove(callback);
+
   /// Stop playback and synthesis.
   void stop() {
     _provider?.stop();
+    for (final cb in List.of(_stopListeners)) {
+      cb();
+    }
     _isSpeaking = false;
     _status = 'Stopped.';
     notifyListeners();
@@ -167,7 +218,11 @@ class TtsState extends ChangeNotifier {
   void selectVoice(int index) {
     _selectedVoiceIndex = index;
     _provider?.setVoice(index);
-    PrefsService.selectedVoiceIndex = index;
+    if (_useSystemVoice) {
+      PrefsService.selectedSystemVoiceIndex = index;
+    } else {
+      PrefsService.selectedVoiceIndex = index;
+    }
     notifyListeners();
   }
 

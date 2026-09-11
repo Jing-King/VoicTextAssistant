@@ -69,8 +69,9 @@ class TextSanitizer {
       output = output.replaceAll(RegExp(r'[{}();=<>\[\].]'), '. ');
     }
 
-    // 9. Multiple newlines → single newline (TTS treats as pause).
-    output = output.replaceAll(RegExp(r'\n{3,}'), '\n\n');
+    // 9. Newlines → single space. Newlines otherwise read as long pauses in
+    //    the TTS engine; line-wrapped pasted text should flow smoothly.
+    output = output.replaceAll(RegExp(r'[\r\n]+'), ' ');
 
     // 10. Remove leftover backtick-fenced code block markers.
     output = output.replaceAll(RegExp(r'```[a-z]*\n', multiLine: true), '');
@@ -78,7 +79,6 @@ class TextSanitizer {
 
     // 11. Collapse whitespace.
     output = output.replaceAll(RegExp(r'[ \t]+'), ' ');
-    output = output.replaceAll(RegExp(r'\n +'), '\n');
     output = output.trim();
 
     return output;

@@ -1,11 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'app_paths.dart';
+
 /// Persists user preferences between sessions.
 class PrefsService {
   static File get _file {
-    final home = Platform.environment['HOME'] ?? '/tmp';
-    final dir = Directory('$home/.config/voictext_assistant');
+    final dir = Directory(AppPaths.supportDir);
     if (!dir.existsSync()) dir.createSync(recursive: true);
     return File('${dir.path}/prefs.json');
   }
@@ -44,7 +45,6 @@ class PrefsService {
     final v = load()['selectedVoiceIndex'];
     return v is int ? v : null;
   }
-
   static set selectedVoiceIndex(int? value) {
     final prefs = load();
     if (value != null) {
@@ -76,6 +76,28 @@ class PrefsService {
       prefs['hotkey'] = value;
     } else {
       prefs.remove('hotkey');
+    }
+    save(prefs);
+  }
+
+  static bool get useSystemVoice => load()['useSystemVoice'] == true;
+  static set useSystemVoice(bool value) {
+    final prefs = load();
+    prefs['useSystemVoice'] = value;
+    save(prefs);
+  }
+
+  static int? get selectedSystemVoiceIndex {
+    final v = load()['selectedSystemVoiceIndex'];
+    return v is int ? v : null;
+  }
+
+  static set selectedSystemVoiceIndex(int? value) {
+    final prefs = load();
+    if (value != null) {
+      prefs['selectedSystemVoiceIndex'] = value;
+    } else {
+      prefs.remove('selectedSystemVoiceIndex');
     }
     save(prefs);
   }

@@ -7,7 +7,7 @@ void main() {
   testWidgets('App renders without crashing', (WidgetTester tester) async {
     final ttsState = TtsState();
     await tester.pumpWidget(MainWindow(ttsState: ttsState));
-    expect(find.text('Read Aloud'), findsOneWidget);
+    expect(find.byTooltip('Read Aloud'), findsOneWidget);
     ttsState.dispose();
   });
 }
