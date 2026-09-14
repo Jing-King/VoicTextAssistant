@@ -11,12 +11,22 @@ class ClipboardService {
   ///
   /// Windows and macOS have no "primary selection" concept (unlike X11),
   /// so highlighted text is only readable after an explicit copy.
-  void simulateCopy() {
+  ///
+  /// On Windows the hotkey that triggered this call (e.g. Alt+S) may still
+  /// have modifier keys physically held down. Injecting Ctrl+C while Alt is
+  /// held delivers Alt+Ctrl+C to the target app, which is not a copy — so we
+  /// release any held Alt/Shift/Win first, then send a clean Ctrl+C.
+  Future<void> simulateCopy() async {
     if (Platform.isWindows) {
-      _sendKey(VK_CONTROL, up: false);
+      _releaseHeldModifiers();
+      // Let the OS deliver the KEYUP events before we inject Ctrl+C.
+      await Future.delayed(const Duration(milliseconds: 30));
+
+      final ctrlAlreadyHeld = _isKeyDown(VK_CONTROL);
+      if (!ctrlAlreadyHeld) _sendKey(VK_CONTROL, up: false);
       _sendKey(VK_C, up: false);
       _sendKey(VK_C, up: true);
-      _sendKey(VK_CONTROL, up: true);
+      if (!ctrlAlreadyHeld) _sendKey(VK_CONTROL, up: true);
     } else if (Platform.isMacOS) {
       // 0x37 is the Command (meta) key virtual code on macOS.
       const commandKey = 0x37;
@@ -26,6 +36,25 @@ class ClipboardService {
       _sendKey(commandKey, up: true);
     }
     // Linux: no-op. X11 primary selection already holds the highlighted text.
+  }
+
+  /// Release Alt / Shift / Win keys if the user is still holding them from
+  /// the hotkey that triggered this call. Ctrl is handled separately in
+  /// [simulateCopy] because Ctrl+C needs it down.
+  static void _releaseHeldModifiers() {
+    const modifiers = <int>[
+      VK_MENU, VK_LMENU, VK_RMENU,      // Alt (generic, left, right)
+      VK_SHIFT, VK_LSHIFT, VK_RSHIFT,   // Shift
+      VK_LWIN, VK_RWIN,                  // Windows / Meta
+    ];
+    for (final vk in modifiers) {
+      if (_isKeyDown(vk)) _sendKey(vk, up: true);
+    }
+  }
+
+  static bool _isKeyDown(int vk) {
+    // GetAsyncKeyState: high bit set means the key is currently down.
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
   }
 
   static void _sendKey(int vk, {required bool up}) {
@@ -46,7 +75,7 @@ class ClipboardService {
 
   /// Simulate a copy and read the resulting clipboard text.
   Future<String?> readSelection() async {
-    simulateCopy();
+    await simulateCopy();
     // Give the target app a moment to write the copied text to the clipboard.
     await Future.delayed(const Duration(milliseconds: 150));
     return await readAny();
