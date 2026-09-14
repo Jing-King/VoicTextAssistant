@@ -16,6 +16,13 @@ build/
 __cmake_systeminformation/
 native_assets/
 
+# Generated plugin registrant files (from `flutter pub get`)
+**/generated_plugin_registrant.*
+**/generated_plugins.cmake
+
+# Machine-specific toolchain workaround (system GCC vs snap's clang)
+linux/toolchain.cmake
+
 # Local speech model files
 models/
 
