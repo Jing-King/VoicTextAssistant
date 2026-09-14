@@ -87,6 +87,28 @@ class PrefsService {
     save(prefs);
   }
 
+  static bool get useGoogle => load()['useGoogle'] == true;
+  static set useGoogle(bool value) {
+    final prefs = load();
+    prefs['useGoogle'] = value;
+    save(prefs);
+  }
+
+  static String? get googleApiKey {
+    final v = load()['googleApiKey'];
+    return v is String && v.isNotEmpty ? v : null;
+  }
+
+  static set googleApiKey(String? value) {
+    final prefs = load();
+    if (value != null && value.isNotEmpty) {
+      prefs['googleApiKey'] = value;
+    } else {
+      prefs.remove('googleApiKey');
+    }
+    save(prefs);
+  }
+
   static int? get selectedSystemVoiceIndex {
     final v = load()['selectedSystemVoiceIndex'];
     return v is int ? v : null;
@@ -98,6 +120,21 @@ class PrefsService {
       prefs['selectedSystemVoiceIndex'] = value;
     } else {
       prefs.remove('selectedSystemVoiceIndex');
+    }
+    save(prefs);
+  }
+
+  static int? get selectedGoogleVoiceIndex {
+    final v = load()['selectedGoogleVoiceIndex'];
+    return v is int ? v : null;
+  }
+
+  static set selectedGoogleVoiceIndex(int? value) {
+    final prefs = load();
+    if (value != null) {
+      prefs['selectedGoogleVoiceIndex'] = value;
+    } else {
+      prefs.remove('selectedGoogleVoiceIndex');
     }
     save(prefs);
   }

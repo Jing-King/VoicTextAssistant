@@ -40,7 +40,11 @@ Future<void> main() async {
   // --- TTS ---
   final ttsState = TtsState();
   ttsState.scanModels(modelsPath: AppPaths.modelsDir);
-  if (ttsState.models.isNotEmpty && !PrefsService.useSystemVoice) {
+  if (PrefsService.useGoogle) {
+    await ttsState.useGoogleVoices();
+  } else if (PrefsService.useSystemVoice) {
+    await ttsState.useSystemVoices();
+  } else if (ttsState.models.isNotEmpty) {
     await ttsState.loadSelectedModel();
   } else {
     await ttsState.useSystemVoices();

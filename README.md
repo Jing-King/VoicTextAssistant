@@ -1,14 +1,15 @@
 # VoicText Assistant
 
-Cross-platform desktop text-to-speech tool. Reads highlighted or clipboard text aloud — either with **local AI models** (Kokoro, Piper VITS, and more, via sherpa-onnx) or the **operating system's built-in voices** (no model download required).
+Cross-platform desktop text-to-speech tool. Reads highlighted or clipboard text aloud using **local AI models** (Kokoro, Piper VITS, and more, via sherpa-onnx), the **operating system's built-in voices** (no model download required), or the **Google Cloud Text-to-Speech API** (API key required).
 
 Primary target is Windows desktop, with Linux and Android builds supported.
 
 ## Features
 
-- **Two engines, one app**
+- **Three engines, one app**
   - **Local AI TTS** — Kokoro-82M and Piper VITS (plus MeloTTS, Matcha, Kitten, ZipVoice, Pocket) run fully offline via sherpa-onnx.
-  - **System voices** — uses the OS's built-in voices (Windows SAPI, etc.) with zero setup or download. Picked from the same dropdown.
+  - **System voices** — uses the OS's built-in voices (Windows SAPI, etc.) with zero setup or download.
+  - **Google Cloud TTS** — high-quality neural voices via the Google Cloud Text-to-Speech REST API (bring your own API key).
 - **Global hotkey** — press **Alt + S** (configurable) from any app to read the highlighted text aloud. Works as a **toggle**: press while speaking to stop, press again to read the new selection.
 - **Read selection from any app** — Windows has no "primary selection", so the app simulates `Ctrl+C`, waits, and reads the clipboard.
 - **Model & voice picker** — switch engines/voices on the fly; import models with one click (auto-creates the `model.onnx` link).
@@ -86,8 +87,9 @@ Then click 🔄 **Rescan**.
 | Read text aloud | Paste text → **Read Aloud** (or `Ctrl+Enter`) |
 | Read from any app | Highlight text → press the hotkey (default **Alt + S**) |
 | Stop / toggle | Press the hotkey again while speaking (or click **Stop**) |
-| Switch engine | **Model** dropdown → **System voices** or a model |
+| Switch engine | **Model** dropdown → **System voices**, **Google Cloud**, or a model |
 | Switch voice | **Voice** dropdown |
+| Set Google key | Select **Google Cloud** → enter API key (or ⚿ key icon to change it) |
 | Import new model | Click **⊕** → pick an archive or folder |
 | Download models | Toolbar ⬇ → **Download Voices** |
 | Adjust speed | **Speed** slider (0.5–2.0×) |
@@ -104,6 +106,7 @@ lib/
     tts_provider.dart          Abstract TTS interface
     sherpa_tts_provider.dart   Kokoro + VITS implementation (sherpa-onnx)
     system_tts_provider.dart   OS built-in voices (flutter_tts)
+    google_tts_provider.dart   Google Cloud Text-to-Speech REST API
     tts_state.dart             ChangeNotifier state management
   services/
     clipboard_service.dart     Clipboard reading + Ctrl+C simulation (Windows)
@@ -132,18 +135,23 @@ lib/
 │  (UI)       │     │ (ChangeNotif) │     │   (sherpa-onnx FFI)   │
 └─────────────┘     │              │     └───────────────────────┘
        │            │              │     ┌───────────────────────┐
-       │            │              └────▶│ SystemTtsProvider      │
-       │            │                    │   (flutter_tts / SAPI) │
+       │            │              ├────▶│ SystemTtsProvider      │
+       │            │              │     │   (flutter_tts / SAPI) │
+       │            │              │     └───────────────────────┘
+       │            │              │     ┌───────────────────────┐
+       │            │              └────▶│ GoogleTtsProvider      │
+       │            │                    │   (Google Cloud REST)  │
        ▼            ▼                    └───────────────────────┘
-  TextSanitizer  PrefsService              Kokoro / VITS / OS voices
+  TextSanitizer  PrefsService              Kokoro / VITS / OS / Google
   (clean input)  (persistent prefs)
 ```
 
-Both providers implement the same `TtsProvider` interface, so the UI, hotkey, and export paths are engine-agnostic. Direct-playback engines (system voices) play audio themselves and return no samples; sample-based engines (sherpa-onnx) synthesize PCM that the app writes to WAV and plays.
+All three providers implement the same `TtsProvider` interface, so the UI, hotkey, and export paths are engine-agnostic. Direct-playback engines (system voices) play audio themselves and return no samples; sample-based engines (sherpa-onnx and Google Cloud) synthesize PCM that the app writes to WAV and plays.
 
 ## Known Limitations
 
 - **Synthesis runs synchronously** — large text with sherpa-onnx may briefly freeze the UI (streaming chunks mitigate this for "Read Aloud").
 - **System voices can't export** — SAPI doesn't expose raw audio, so Export is disabled when the system-voice engine is active. Install a model to export.
+- **Google Cloud requires internet + an API key** — and incurs usage-based billing from Google. Requests fail without connectivity or a valid key.
 - **Global hotkeys on Wayland** — Linux hotkey support is X11-only via keybinder.
 - **Model import** relies on the archive containing exactly one `.onnx` file (or the correct one listed first) when linking `model.onnx`.

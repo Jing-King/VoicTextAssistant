@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../models/tts_voice.dart';
 import '../services/model_scanner.dart';
 import '../services/prefs_service.dart';
+import 'google_tts_provider.dart';
 import 'sherpa_tts_provider.dart';
 import 'system_tts_provider.dart';
 import 'tts_provider.dart';
@@ -20,6 +21,7 @@ class TtsState extends ChangeNotifier {
   int _selectedModelIndex = -1;
   bool _isSpeaking = false;
   bool _useSystemVoice = false;
+  bool _useGoogle = false;
   List<ModelInfo> _models = [];
   String _modelsPath = 'models';
   final List<VoidCallback> _stopListeners = [];
@@ -36,6 +38,8 @@ class TtsState extends ChangeNotifier {
   int get selectedModelIndex => _selectedModelIndex;
   bool get isSpeaking => _isSpeaking;
   bool get useSystemVoice => _useSystemVoice;
+  bool get useGoogle => _useGoogle;
+  String? get googleApiKey => PrefsService.googleApiKey;
 
   bool get isInitialized => _provider?.isInitialized ?? false;
   List<ModelInfo> get models => _models;
@@ -77,7 +81,9 @@ class TtsState extends ChangeNotifier {
     }
 
     _useSystemVoice = false;
+    _useGoogle = false;
     PrefsService.useSystemVoice = false;
+    PrefsService.useGoogle = false;
     _provider?.dispose();
     final sherpa = SherpaTtsProvider();
     _provider = sherpa;
@@ -117,7 +123,9 @@ class TtsState extends ChangeNotifier {
   /// Switch to the OS's built-in voices (no model download required).
   Future<void> useSystemVoices() async {
     _useSystemVoice = true;
+    _useGoogle = false;
     PrefsService.useSystemVoice = true;
+    PrefsService.useGoogle = false;
     _provider?.dispose();
 
     final sp = SystemTtsProvider();
@@ -149,10 +157,44 @@ class TtsState extends ChangeNotifier {
 
   /// Switch to model at [index] and load it.
   Future<void> selectModel(int index) async {
-    if (index == _selectedModelIndex && !_useSystemVoice) return;
+    if (index == _selectedModelIndex && !_useSystemVoice && !_useGoogle) return;
     _selectedModelIndex = index;
     PrefsService.selectedModelIndex = index;
     await loadSelectedModel();
+  }
+
+  /// Switch to Google Cloud TTS. [apiKey] is saved if provided.
+  Future<void> useGoogleVoices({String? apiKey}) async {
+    _useGoogle = true;
+    _useSystemVoice = false;
+    PrefsService.useGoogle = true;
+    PrefsService.useSystemVoice = false;
+    if (apiKey != null && apiKey.isNotEmpty) {
+      PrefsService.googleApiKey = apiKey;
+    }
+    _provider?.dispose();
+
+    final gp = GoogleTtsProvider();
+    gp.setApiKey(PrefsService.googleApiKey ?? '');
+    _provider = gp;
+    _status = gp.isInitialized ? 'Loading Google voices...' : 'Google API key required';
+    notifyListeners();
+
+    try {
+      await gp.initialize(modelPath: '');
+      gp.setSpeed(_speed);
+      // Restore the last-selected Google voice.
+      _selectedVoiceIndex = 0;
+      final savedVoice = PrefsService.selectedGoogleVoiceIndex;
+      if (savedVoice != null && savedVoice < gp.getVoices().length) {
+        _selectedVoiceIndex = savedVoice;
+        gp.setVoice(savedVoice);
+      }
+      _status = gp.isInitialized ? 'Ready' : 'Google API key required';
+    } catch (e) {
+      _status = 'Error: $e';
+    }
+    notifyListeners();
   }
 
   /// Manually set speaking state (used by UI when bypassing state.speak).
@@ -220,6 +262,8 @@ class TtsState extends ChangeNotifier {
     _provider?.setVoice(index);
     if (_useSystemVoice) {
       PrefsService.selectedSystemVoiceIndex = index;
+    } else if (_useGoogle) {
+      PrefsService.selectedGoogleVoiceIndex = index;
     } else {
       PrefsService.selectedVoiceIndex = index;
     }

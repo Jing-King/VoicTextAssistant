@@ -28,6 +28,7 @@ class _HomePageState extends State<HomePage> {
   final _player = AppAudioPlayer();
   TtsStreamer? _streamer;
   int _chunkProgress = 0, _chunkTotal = 0;
+  int _engineEpoch = 0;
 
   @override
   void initState() {
@@ -303,6 +304,71 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  /// Prompt the user to select Google Cloud TTS; asks for an API key if none
+  /// is saved yet.
+  Future<void> _selectGoogle(TtsState s) async {
+    if (s.googleApiKey == null) {
+      final entered = await _promptForApiKey();
+      if (entered == null) {
+        // Cancelled — reset the dropdown back to the current engine.
+        if (mounted) setState(() => _engineEpoch++);
+        return;
+      }
+      await s.useGoogleVoices(apiKey: entered);
+    } else {
+      await s.useGoogleVoices();
+    }
+  }
+
+  Future<void> _changeGoogleKey(TtsState s) async {
+    final entered = await _promptForApiKey(existing: s.googleApiKey);
+    if (entered == null) return;
+    await s.useGoogleVoices(apiKey: entered);
+  }
+
+  Future<String?> _promptForApiKey({String? existing}) {
+    final controller = TextEditingController(text: existing ?? '');
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Google Cloud API Key'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Enter your Google Cloud Text-to-Speech API key.'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              obscureText: true,
+              decoration: const InputDecoration(
+                hintText: 'AIza…',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Get one at console.cloud.google.com → APIs & Services → '
+              'Credentials (enable the Text-to-Speech API).',
+              style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _iconBtn(IconData icon, String tooltip, bool enabled,
       VoidCallback onTap, ColorScheme cs) {
     return IconButton(
@@ -448,10 +514,15 @@ class _HomePageState extends State<HomePage> {
         Icon(Icons.smart_toy_outlined, size: 18, color: cs.primary),
         const SizedBox(width: 8),
         Expanded(child: DropdownButtonFormField<int>(
-          initialValue: s.useSystemVoice
-              ? -1
-              : (s.selectedModelIndex >= 0 ? s.selectedModelIndex : null),
-          hint: const Text('Select model'), isExpanded: true,
+          key: ValueKey('engine-'
+              '${s.useGoogle ? -2 : s.useSystemVoice ? -1 : s.selectedModelIndex}'
+              '-$_engineEpoch'),
+          initialValue: s.useGoogle
+              ? -2
+              : s.useSystemVoice
+                  ? -1
+                  : (s.selectedModelIndex >= 0 ? s.selectedModelIndex : null),
+          hint: const Text('Select engine'), isExpanded: true,
           style: TextStyle(fontSize: 13, color: cs.onSurface),
           decoration: InputDecoration(
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
@@ -460,6 +531,7 @@ class _HomePageState extends State<HomePage> {
           ),
           items: [
             const DropdownMenuItem<int>(value: -1, child: Text('System voices')),
+            const DropdownMenuItem<int>(value: -2, child: Text('Google Cloud')),
             ...models.asMap().entries.map((e) =>
                 DropdownMenuItem<int>(value: e.key,
                     child: Text(e.value.name, overflow: TextOverflow.ellipsis))),
@@ -468,6 +540,8 @@ class _HomePageState extends State<HomePage> {
             if (i == null) return;
             if (i == -1) {
               s.useSystemVoices();
+            } else if (i == -2) {
+              _selectGoogle(s);
             } else {
               s.selectModel(i);
             }
@@ -487,6 +561,12 @@ class _HomePageState extends State<HomePage> {
                 color: cs.onSurfaceVariant),
             tooltip: 'Import model', onPressed: _onImport,
             visualDensity: VisualDensity.compact),
+        if (s.useGoogle)
+          IconButton(
+              icon: Icon(Icons.key, size: 20, color: cs.primary),
+              tooltip: 'Change Google API key',
+              onPressed: () => _changeGoogleKey(s),
+              visualDensity: VisualDensity.compact),
       ]);
 
   Widget _voiceRow(List<dynamic> voices, TtsState s, ColorScheme cs) =>
