@@ -1,5 +1,5 @@
+import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:hotkey_manager/hotkey_manager.dart';
@@ -8,6 +8,7 @@ import '../../services/clipboard_service.dart';
 import '../../services/audio_player.dart';
 import '../../services/model_importer.dart';
 import '../../services/audio_exporter.dart';
+import '../../services/export_job.dart';
 import '../../services/hotkey_service.dart';
 import '../../services/tts_streamer.dart';
 import '../../services/app_paths.dart';
@@ -29,6 +30,7 @@ class _HomePageState extends State<HomePage> {
   TtsStreamer? _streamer;
   int _chunkProgress = 0, _chunkTotal = 0;
   int _engineEpoch = 0;
+  ExportJob? _exportJob;
 
   @override
   void initState() {
@@ -89,7 +91,6 @@ class _HomePageState extends State<HomePage> {
     _chunkProgress = _chunkTotal = 0;
   }
 
-  void _onSkip() => _streamer?.skip();
   void _onClear() => _textController.clear();
 
   Future<void> _onPaste() async {
@@ -271,37 +272,140 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  /// Threshold above which we warn the user that export may take minutes.
+  /// SAPI + Kokoro/VITS all synthesize noticeably slower than realtime at
+  /// this size, and a novel-sized paste is the pathological case.
+  static const int _longExportChars = 20000;
+
   Future<void> _onExport() async {
     final text = _textController.text.trim();
     if (text.isEmpty) return;
     final p = widget.state.provider;
     if (p == null || !p.isInitialized) return;
-    if (p.isDirectPlayback) {
+    if (!p.canExport) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Export is not available for system voices. '
-                'Install a voice model to export audio.')));
+            content: Text('Export is not available for this engine on '
+                'this platform.')));
       }
       return;
     }
+
+    if (text.length >= _longExportChars) {
+      final proceed = await _confirmLongExport(text.length);
+      if (proceed != true) return;
+    }
+
     final outPath = await AudioExporter.pickSavePath();
     if (outPath == null) return;
+
+    // Stop any playback so we're not fighting the engine for the audio device.
+    widget.state.stop();
+
+    final job = ExportJob(provider: p, text: text, outPath: outPath);
+    setState(() => _exportJob = job);
+
+    String? savedPath;
+    Object? error;
+    unawaited(_showExportProgressDialog(job));
     try {
-      final result = await p.speak(text);
-      if (result.samples.isEmpty) return;
-      final wavPath = await p.writeToWav(
-          Float32List.fromList(result.samples), result.sampleRate);
-      final saved = await AudioExporter.export(wavPath, outPath);
-      if (saved != null && mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Saved: $saved')));
-      }
+      savedPath = await job.run();
     } catch (e) {
+      error = e;
+    } finally {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Export failed: $e')));
+        // Close the progress dialog if it's still up.
+        final nav = Navigator.of(context, rootNavigator: true);
+        if (nav.canPop()) nav.pop();
+        setState(() => _exportJob = null);
+      } else {
+        _exportJob = null;
       }
     }
+
+    if (!mounted) return;
+    if (error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Export failed: $error')),
+      );
+      return;
+    }
+    if (savedPath == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Export cancelled.')),
+      );
+      return;
+    }
+    final requestedMp3 = outPath.toLowerCase().endsWith('.mp3');
+    final gotWavFallback = requestedMp3 && !savedPath.toLowerCase().endsWith('.mp3');
+    final msg = gotWavFallback
+        ? 'Saved as WAV (ffmpeg not found): $savedPath'
+        : 'Saved: $savedPath';
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<bool?> _confirmLongExport(int chars) {
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Long export'),
+        content: Text(
+          'This text is ${chars.toString()} characters and may take a few '
+          'minutes to synthesize. Continue?',
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Export')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showExportProgressDialog(ExportJob job) {
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: const Text('Exporting audio'),
+          content: ValueListenableBuilder<ExportProgress>(
+            valueListenable: job.progress,
+            builder: (context, p, _) {
+              final ratio = p.chunkTotal == 0 ? null : p.chunkDone / p.chunkTotal;
+              final label = p.phase == 'encoding'
+                  ? 'Encoding audio…'
+                  : (p.chunkTotal > 0
+                      ? 'Synthesizing chunk ${p.chunkDone} of ${p.chunkTotal}'
+                      : 'Preparing…');
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  LinearProgressIndicator(value: ratio),
+                  const SizedBox(height: 12),
+                  Text(label),
+                ],
+              );
+            },
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                job.cancel();
+                // Dialog is closed by _onExport's finally block once run()
+                // returns null; keep the button responsive in the meantime.
+              },
+              child: const Text('Cancel'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   /// Prompt the user to select Google Cloud TTS; asks for an API key if none
@@ -474,13 +578,14 @@ class _HomePageState extends State<HomePage> {
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
               _iconBtn(Icons.play_arrow, 'Read Aloud',
-                  s.isInitialized && !s.isSpeaking, _onReadAloud, cs),
+                  s.isInitialized && !s.isSpeaking && _exportJob == null,
+                  _onReadAloud, cs),
               _iconBtn(Icons.stop, 'Stop', true, _onStop, cs),
-              _iconBtn(Icons.skip_next, 'Skip', s.isSpeaking, _onSkip, cs),
               _iconBtn(Icons.paste, 'Paste', true, _onPaste, cs),
               _iconBtn(Icons.copy, 'Copy', true, _onCopy, cs),
               _iconBtn(Icons.clear, 'Clear', true, _onClear, cs),
-              _iconBtn(Icons.save_alt, 'Export', s.isInitialized, _onExport, cs),
+              _iconBtn(Icons.save_alt, 'Export',
+                  s.isInitialized && _exportJob == null, _onExport, cs),
             ],
           ),
         ),

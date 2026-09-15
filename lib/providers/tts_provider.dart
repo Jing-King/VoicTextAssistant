@@ -22,6 +22,29 @@ abstract class TtsProvider {
   /// own audio output and return empty samples from [speak].
   bool get isDirectPlayback => false;
 
+  /// Whether this provider can render audio to a file for export. Sample-based
+  /// providers can (via [speak] + [writeToWav]); direct-playback providers can
+  /// only if they override [renderChunksToWav].
+  bool get canExport => !isDirectPlayback;
+
+  /// Render [chunks] to sequential 16-bit mono PCM WAV files at the paths
+  /// supplied in [outPaths]. Reports 1-based chunk completion via [onProgress].
+  ///
+  /// Only implemented by direct-playback providers that expose an out-of-band
+  /// rendering path (e.g. [SystemTtsProvider] on Windows uses SAPI). Sample-
+  /// based providers should keep using [speak] + [writeToWav] instead.
+  ///
+  /// Implementations must honor cancellation cooperatively: register a
+  /// cancel-callback in [onCancel] that the caller can invoke to abort.
+  Future<void> renderChunksToWav({
+    required List<String> chunks,
+    required List<String> outPaths,
+    required void Function(int done) onProgress,
+    required void Function(void Function() cancel) onCancel,
+  }) async {
+    throw UnsupportedError('$name does not support chunked WAV rendering.');
+  }
+
   /// Load the engine and prepare for synthesis.
   /// [modelPath] — directory containing model files (model.onnx, voices.bin,
   /// tokens.txt, espeak-ng-data/). Ignored by providers that need no model.

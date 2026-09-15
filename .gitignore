@@ -23,8 +23,8 @@ native_assets/
 # Machine-specific toolchain workaround (system GCC vs snap's clang)
 linux/toolchain.cmake
 
-# Local speech model files
-models/
+# Local speech model files (top-level only — do not swallow lib/models/)
+/models/
 
 # OS files
 .DS_Store
