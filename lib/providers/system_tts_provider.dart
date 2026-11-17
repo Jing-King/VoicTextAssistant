@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter_tts/flutter_tts.dart';
 
@@ -168,6 +167,7 @@ class SystemTtsProvider extends TtsProvider {
     final workDir = await Directory.systemTemp.createTemp('voictext_sapi_');
     final scriptFile = File('${workDir.path}${Platform.pathSeparator}render.ps1');
     final manifestFile = File('${workDir.path}${Platform.pathSeparator}manifest.tsv');
+    var succeeded = false;
 
     try {
       final manifestLines = <String>[];
@@ -199,53 +199,86 @@ class SystemTtsProvider extends TtsProvider {
         '-Rate', '$rate',
       ]);
 
+      // Capture stderr + stdout to a log file next to the script so a hung
+      // or failing render leaves a diagnostic trail on disk.
+      final logFile =
+          File('${workDir.path}${Platform.pathSeparator}render.log');
+      final logSink = logFile.openWrite();
+
+      final cancelCompleter = Completer<void>();
       var cancelled = false;
       onCancel(() {
         cancelled = true;
-        try { proc.kill(ProcessSignal.sigterm); } catch (_) {}
+        if (!cancelCompleter.isCompleted) cancelCompleter.complete();
+        // TerminateProcess. Fire and forget — do NOT await proc.exitCode
+        // here; the child may take a while to actually die and we must not
+        // pin the UI thread on it.
+        try { proc.kill(); } catch (_) {}
       });
 
       final stderrBuf = StringBuffer();
-      final stderrSub = proc.stderr
+      unawaited(proc.stderr
           .transform(utf8.decoder)
-          .listen(stderrBuf.write);
+          .forEach((chunk) {
+        stderrBuf.write(chunk);
+        logSink.write('[stderr] $chunk');
+      }));
 
       var completed = 0;
-      final stdoutDone = proc.stdout
+      unawaited(proc.stdout
           .transform(utf8.decoder)
           .transform(const LineSplitter())
-          .listen((line) {
+          .forEach((line) {
+        logSink.writeln('[stdout] $line');
         if (line.startsWith('PROGRESS ')) {
           completed++;
           onProgress(completed);
         }
-      }).asFuture<void>();
+      }));
 
-      final exitCode = await proc.exitCode;
-      await stdoutDone;
-      await stderrSub.asFuture<void>();
+      // Race the process's natural exit against a cancel signal. Whichever
+      // fires first wins — we do NOT block on proc.exitCode after cancel.
+      await Future.any([proc.exitCode, cancelCompleter.future]);
 
       if (cancelled) {
+        // Best-effort log flush before we abandon the process. Give the
+        // still-alive child a moment to exit on its own (it may have been
+        // mid-Speak); if it doesn't, that's fine — Windows will reap it.
+        try { await logSink.close(); } catch (_) {}
         throw _ExportCancelled();
       }
+
+      final exitCode = await proc.exitCode;
+      try { await logSink.close(); } catch (_) {}
       if (exitCode != 0) {
+        final stderr = stderrBuf.toString().trim();
         throw Exception(
-          'SAPI render failed (exit $exitCode): ${stderrBuf.toString().trim()}',
+          'SAPI render failed (exit $exitCode)'
+          '${stderr.isNotEmpty ? ": $stderr" : ""}'
+          ' — see ${logFile.path}',
         );
       }
+      succeeded = true;
     } finally {
-      try {
-        await workDir.delete(recursive: true);
-      } catch (_) {}
+      // Only clean up on success. On error / cancel keep the workdir so the
+      // log survives for troubleshooting; also, a still-alive PS child may
+      // hold the wav files open and a recursive delete would hit a Windows
+      // sharing violation.
+      if (succeeded) {
+        try { await workDir.delete(recursive: true); } catch (_) {}
+      }
     }
   }
 
-  /// Map the app's 0.5–2.0 speed to SAPI's -10..10 Rate (integer, log-scaled
-  /// so 1.0 = 0, 2.0 ≈ +10, 0.5 ≈ -10). SAPI's rate scale is roughly ±3x per
-  /// step of 10, so log2 keeps the scaling perceptually similar to playback.
+  /// Map the app's 0.5–2.0 speed to SAPI's -10..10 Rate so export tempo
+  /// matches playback. Playback goes through flutter_tts.setSpeechRate,
+  /// which we call with `speed * 0.5` (see [_rateForPlatform]); when
+  /// flutter_tts uses its SAPI backend on Windows it maps that value to
+  /// `(rate - 0.5) * 15`. Substituting: `sapiRate = (speed - 1.0) * 7.5`,
+  /// rounded and clamped. That way 1.0 → 0 (normal), 2.0 → 8, 0.5 → -4 —
+  /// same conversion the playback path performs.
   static int _speedToSapiRate(double speed) {
-    if (speed <= 0) return 0;
-    final r = (10 * (math.log(speed) / math.ln2)).round();
+    final r = ((speed - 1.0) * 7.5).round();
     return r.clamp(-10, 10);
   }
 
@@ -269,10 +302,25 @@ try {
 }
 $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
 try {
+  # Voice selection: SAPI only knows SAPI-installed voices. If the app hands
+  # us a UWP/WinRT voice name (e.g. "Microsoft AriaNeural"), SelectVoice
+  # throws and we fall back to the SAPI default, which will sound different
+  # from playback. Log both the requested and actual voice so a mismatch is
+  # visible in render.log.
+  $requestedVoice = $Voice
+  $selectStatus = 'default'
   if ($Voice -ne '') {
-    try { $synth.SelectVoice($Voice) } catch { }
+    try {
+      $synth.SelectVoice($Voice)
+      $selectStatus = 'ok'
+    } catch {
+      $selectStatus = "fallback ($_)"
+    }
   }
+  $actualVoice = $synth.Voice.Name
+  [Console]::Error.WriteLine("VOICE requested='$requestedVoice' actual='$actualVoice' status='$selectStatus'")
   $synth.Rate = [Math]::Max(-10, [Math]::Min(10, $Rate))
+  [Console]::Error.WriteLine("RATE $Rate")
   $lines = Get-Content -LiteralPath $Manifest -Encoding UTF8
   $i = 0
   foreach ($line in $lines) {

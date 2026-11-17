@@ -87,11 +87,31 @@ Future<void> main() async {
     ttsState.setSpeaking(false);
   }
 
-  trayService.onReadSelection = () async {
-    ttsState.stop();
-    await Future.delayed(const Duration(milliseconds: 200));
-    await readAndSpeak();
-  };
+  // Guard against the hotkey / tray "read selection" action firing while
+  // one is already in flight. Without this, a rapid re-press (or the OS
+  // delivering WM_HOTKEY twice) can start a new read on top of the previous
+  // one — the audio player's device buffer is still draining after stop(),
+  // and the new synthesis lands on top of the tail of the old audio.
+  var readInFlight = false;
+
+  Future<void> stopThenRead() async {
+    if (readInFlight) return;
+    readInFlight = true;
+    try {
+      // Always tear down any current playback (UI Read Aloud, a previous
+      // hotkey read, or lingering audio winding down) BEFORE starting a new
+      // one. The 200ms sleep gives the audio player time to actually
+      // release the output device so the new WAV doesn't overlap the tail
+      // of the old one.
+      ttsState.stop();
+      await Future.delayed(const Duration(milliseconds: 200));
+      await readAndSpeak();
+    } finally {
+      readInFlight = false;
+    }
+  }
+
+  trayService.onReadSelection = stopThenRead;
   trayService.onOpen = () async { await windowManager.show(); await windowManager.focus(); };
   trayService.onStop = () => ttsState.stop();
   trayService.onQuit = () async {
@@ -104,15 +124,7 @@ Future<void> main() async {
 
   // --- Hotkey registration after first frame ---
   void registerHotkey() {
-    hotkeyService.register(() async {
-      // Toggle: if speaking, just stop; otherwise read the selection and speak.
-      if (ttsState.isSpeaking) {
-        ttsState.stop();
-        return;
-      }
-      await Future.delayed(const Duration(milliseconds: 150));
-      await readAndSpeak();
-    });
+    hotkeyService.register(stopThenRead);
   }
 
   runApp(MainWindow(

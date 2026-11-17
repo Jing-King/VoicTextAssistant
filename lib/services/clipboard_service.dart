@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'package:ffi/ffi.dart';
@@ -77,25 +78,71 @@ class ClipboardService {
   }
 
   /// Simulate a copy and read the resulting clipboard text.
+  ///
+  /// Windows path (AutoHotkey-style, robust against apps that silently drop
+  /// Ctrl+C):
+  ///   1. Snapshot the user's current clipboard text.
+  ///   2. Empty the clipboard so we can tell whether the target app
+  ///      actually put anything there.
+  ///   3. Simulate Ctrl+C, then poll the sequence number for up to 1s.
+  ///   4. Read whatever landed (null if the app ignored the copy).
+  ///   5. Restore the original clipboard so the user's Ctrl+V still works.
+  ///
+  /// This eliminates the "reads stale text" failure mode: previously, if a
+  /// program ignored our copy chord, we returned whatever was in the
+  /// clipboard from an earlier action, which sounded like a stale re-read.
   Future<String?> readSelection() async {
-    if (Platform.isWindows) {
-      // The clipboard sequence number bumps when the target app writes the
-      // copy, so poll it instead of guessing a fixed delay. Slow apps (Word,
-      // PDF readers) can take a few hundred ms; fast ones finish in <50ms.
-      final seqBefore = GetClipboardSequenceNumber();
+    if (!Platform.isWindows) {
       await simulateCopy();
-      for (var waited = 0; waited < 600; waited += 25) {
-        await Future.delayed(const Duration(milliseconds: 25));
-        if (GetClipboardSequenceNumber() != seqBefore) break;
-      }
-      // On timeout fall through: nothing was selected, so read whatever the
-      // clipboard already held (existing fallback behavior).
+      await Future.delayed(const Duration(milliseconds: 150));
       return await readAny();
     }
-    await simulateCopy();
-    // Give the target app a moment to write the copied text to the clipboard.
-    await Future.delayed(const Duration(milliseconds: 150));
-    return await readAny();
+
+    final original = await _flutterClipboard();
+    _emptyClipboardWin32();
+    final seqAfterClear = GetClipboardSequenceNumber();
+
+    String? captured;
+    try {
+      await simulateCopy();
+      // Wait for the target app to actually write the copy. Empirically 50ms
+      // covers Notepad/Chrome; Word / PDF readers / RDP sessions can need
+      // several hundred ms. Cap at 1s to match AHK's ClipWait default.
+      for (var waited = 0; waited < 1000; waited += 25) {
+        await Future.delayed(const Duration(milliseconds: 25));
+        if (GetClipboardSequenceNumber() != seqAfterClear) break;
+      }
+      captured = await _flutterClipboard();
+    } finally {
+      // Always restore the user's clipboard, even if we bailed early.
+      // Fire-and-forget so we don't add latency to the caller.
+      if (original != null && original.isNotEmpty) {
+        unawaited(_restoreClipboardText(original));
+      }
+    }
+    return captured;
+  }
+
+  static void _emptyClipboardWin32() {
+    // Take ownership of the clipboard, wipe every format, hand it back.
+    // Passing NULL as the owner window is legal — the current thread owns
+    // the empty clipboard until CloseClipboard.
+    final opened = OpenClipboard(null);
+    if (!opened.value) return;
+    try {
+      EmptyClipboard();
+    } finally {
+      CloseClipboard();
+    }
+  }
+
+  Future<void> _restoreClipboardText(String text) async {
+    // Small delay so the restore doesn't race the caller's own reads (e.g.
+    // a TTS engine about to speak the freshly-read selection).
+    await Future.delayed(const Duration(milliseconds: 50));
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } catch (_) {}
   }
 
   /// Try Flutter's built-in clipboard first, then fall back to Linux-specific tools if on Linux.
