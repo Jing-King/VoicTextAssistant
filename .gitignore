@@ -11,6 +11,7 @@ build/
 .idea/
 *.iml
 .vscode/
+.claude/
 
 # Generated native build files
 __cmake_systeminformation/

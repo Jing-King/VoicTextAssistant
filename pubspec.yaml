@@ -1,5 +1,5 @@
 name: voictext_assistant
-description: "A new Flutter project."
+description: "Cross-platform desktop text-to-speech assistant with local AI models, system voices, and Google Cloud TTS."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev

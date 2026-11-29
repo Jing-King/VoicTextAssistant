@@ -14,7 +14,7 @@ Primary target is Windows desktop, with Linux and Android builds supported.
 - **Read selection from any app** — Windows has no "primary selection", so the app simulates `Ctrl+C`, waits, and reads the clipboard.
 - **Model & voice picker** — switch engines/voices on the fly; import models with one click (auto-creates the `model.onnx` link).
 - **Download Voices dialog** — built-in links to Piper/Kokoro/MeloTTS models on GitHub and Hugging Face.
-- **Export audio** — save synthesized speech as MP3 (via ffmpeg) or WAV.
+- **Export audio** — save synthesized speech as MP3 (via ffmpeg) or WAV with chunked background rendering, progress reporting, and cancellation (supported for local AI models, Google Cloud, and Windows SAPI system voices).
 - **Text sanitizer** — strips markdown, code syntax, and CamelCase, and collapses newlines before reading.
 - **Persistent preferences** — remembers engine, model, voice, speed, and hotkey across restarts.
 
@@ -102,10 +102,12 @@ Then click 🔄 **Rescan**.
 ```
 lib/
   main.dart                    Entry point, service wiring, hotkey + read-selection
+  models/
+    tts_voice.dart             Voice metadata model
   providers/
     tts_provider.dart          Abstract TTS interface
     sherpa_tts_provider.dart   Kokoro + VITS implementation (sherpa-onnx)
-    system_tts_provider.dart   OS built-in voices (flutter_tts)
+    system_tts_provider.dart   OS built-in voices (flutter_tts + Windows SAPI export)
     google_tts_provider.dart   Google Cloud Text-to-Speech REST API
     tts_state.dart             ChangeNotifier state management
   services/
@@ -114,8 +116,10 @@ lib/
     model_importer.dart        Archive extraction + folder import
     audio_player.dart          Playback (audioplayers)
     audio_exporter.dart        WAV → MP3 export (ffmpeg with WAV fallback)
+    export_job.dart            Chunked background export with progress & cancellation
+    wav_writer.dart            WAV file encoding and chunk concatenation
     text_sanitizer.dart        Markdown/code stripping + newline collapsing
-    text_chunker.dart          Sentence splitting for streaming
+    text_chunker.dart          Sentence splitting for streaming & export
     tts_streamer.dart          Chunked synthesis + playback
     hotkey_service.dart        Configurable global hotkey
     tray_service.dart          System tray with context menu
@@ -146,12 +150,12 @@ lib/
   (clean input)  (persistent prefs)
 ```
 
-All three providers implement the same `TtsProvider` interface, so the UI, hotkey, and export paths are engine-agnostic. Direct-playback engines (system voices) play audio themselves and return no samples; sample-based engines (sherpa-onnx and Google Cloud) synthesize PCM that the app writes to WAV and plays.
+All three providers implement the same `TtsProvider` interface, so the UI, hotkey, and export paths are engine-agnostic. Sample-based engines (sherpa-onnx and Google Cloud) synthesize PCM that the app writes to WAV and plays; direct-playback engines (system voices) play audio themselves and, on Windows, render exports via SAPI.
 
 ## Known Limitations
 
 - **Synthesis runs synchronously** — large text with sherpa-onnx may briefly freeze the UI (streaming chunks mitigate this for "Read Aloud").
-- **System voices can't export** — SAPI doesn't expose raw audio, so Export is disabled when the system-voice engine is active. Install a model to export.
+- **System-voice export is Windows-only** — Windows exports via SAPI; on Linux/Android, Export is disabled when the system-voice engine is active (install a local model or use Google Cloud to export).
 - **Google Cloud requires internet + an API key** — and incurs usage-based billing from Google. Requests fail without connectivity or a valid key.
 - **Global hotkeys on Wayland** — Linux hotkey support is X11-only via keybinder.
 - **Model import** relies on the archive containing exactly one `.onnx` file (or the correct one listed first) when linking `model.onnx`.
